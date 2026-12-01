@@ -127,6 +127,41 @@ fn WriteFileMode(path String, data bytes.Bytes, mode u32) Result<void, String> {
     .Ok
 }
 
+// A file made by CreateTemporary: where it is and its open descriptor.
+struct Temporary {
+    // Holds the path of the file.
+    Path String
+    // Holds the descriptor, open to read and write.
+    Descriptor i32
+}
+
+// Makes a new file with mode 0600 in a directory, named with a prefix and
+// a random number, open to read and write, as Go's os.CreateTemp does
+// with a pattern without `*`. A failure is worded as Go words it.
+fn CreateTemporary(directory String, prefix String) Result<Temporary, String> {
+    if text.Contains(prefix, "/") {
+        const reason = ": pattern contains path separator"
+        return .Err("createtemp " + prefix + reason)
+    }
+    const start = joined(directory, prefix)
+    var attempts = 0
+    while true {
+        const name = start + randomPart()
+        const error = match linux.CreateNew(name, 384) {
+            Ok(opened): {
+                return .Ok(Temporary { Path = name Descriptor = opened })
+            }
+            Err(found): found
+        }
+        if !taken(error) return .Err(PathFailure("open", name, error))
+        attempts += 1
+        if attempts >= 10000 {
+            return .Err("createtemp " + start + "*: file already exists")
+        }
+    }
+    .Err("createtemp " + start + "*: file already exists")
+}
+
 // Replaces a file the safe way, as Go's os.CreateTemp, Write, Sync,
 // Close and Rename do: a new file in a directory, named with a prefix
 // and a random number, mode 0600, synced, renamed over the path, then
@@ -137,27 +172,11 @@ fn WriteReplacing(
     path String,
     content bytes.Bytes
 ) Result<void, String> {
-    const start = joined(directory, prefix)
-    var name = start + randomPart()
-    var attempts = 0
-    var descriptor i32 = 0 - 1
-    while descriptor < 0 {
-        match linux.CreateNew(name, 384) {
-            Ok(opened): {
-                descriptor = opened
-            }
-            Err(error): {
-                if !taken(error) return .Err(PathFailure("open", name, error))
-                attempts += 1
-                if attempts >= 10000 {
-                    return .Err(
-                        "createtemp " + start + "*: file already exists"
-                    )
-                }
-                name = start + randomPart()
-            }
-        }
+    const created = CreateTemporary(directory, prefix) else reason {
+        return .Err(reason)
     }
+    const name = text.Copy(created.Path)
+    const descriptor = created.Descriptor
     const result = finishReplacing(descriptor, name, path, content)
     match linux.RemovePath(name) {
         Ok: {}

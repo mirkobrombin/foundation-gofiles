@@ -8,6 +8,7 @@ programs they replace.
 | --- | --- |
 | `os.MkdirAll` | `MakeAll` |
 | `os.MkdirTemp(dir, prefix)` | `MakeTemporaryDirectory` |
+| `os.CreateTemp(dir, prefix)` | `CreateTemporary` |
 | `os.WriteFile` | `WriteFileMode` |
 | `(*os.File).Write` | `WriteAll` |
 | `os.CreateTemp`, `Write`, `Sync`, `Close`, `Rename` | `WriteReplacing` |

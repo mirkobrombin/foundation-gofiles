@@ -67,6 +67,35 @@ test "temporary directories are made and refused as os.MkdirTemp does" {
     expect(madeFailure(MakeTemporaryDirectory(root, "a/b")) == slashed)
 }
 
+fn createdFailure(result Result<Temporary, String>) String {
+    match result {
+        Ok(found): {
+            linux.CloseDescriptor(found.Descriptor)
+            "made"
+        }
+        Err(reason): text.Copy(reason)
+    }
+}
+
+test "temporary files are made and refused as os.CreateTemp does" {
+    const root = scratch("created")
+    const made = CreateTemporary(root, ".part-") else reason {
+        panic(reason)
+    }
+    expect(text.StartsWith(made.Path, root + "/.part-"))
+    const facts = linux.DescriptorStatus(made.Descriptor) else {
+        panic("status")
+    }
+    expect(facts.IsRegular() && (facts.Mode & 511) == 384)
+    linux.CloseDescriptor(made.Descriptor)
+    const gone = root + "/missing"
+    const failed = createdFailure(CreateTemporary(gone, "x-"))
+    expect(text.StartsWith(failed, "open " + gone + "/x-"))
+    expect(text.EndsWith(failed, ": no such file or directory"))
+    const slashed = "createtemp a/b: pattern contains path separator"
+    expect(createdFailure(CreateTemporary(root, "a/b")) == slashed)
+}
+
 test "files are written and refused as os.WriteFile does" {
     const root = scratch("write")
     const path = root + "/missing/x"

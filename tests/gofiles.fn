@@ -1,0 +1,139 @@
+package gofiles
+
+import linux
+import std.bytes
+import std.env
+import std.fs
+import std.text
+import texts
+
+fn scratch(name String) String {
+    var base = "/tmp"
+    match env.Get("TMPDIR") {
+        Ok(found): match found {
+            Some(value): {
+                base = value
+            }
+            None: {}
+        }
+        Err(problem): {}
+    }
+    const path = base + "/gofiles-" + name
+    // A directory left by an earlier run is cleared first.
+    discard fs.RemoveTree(path, 1024, 8)
+    MakeAll(path, 448) else reason {
+        panic(reason)
+    }
+    path
+}
+
+fn failure($result Result<void, String>) String {
+    match result {
+        Ok: "ok"
+        Err(reason): reason
+    }
+}
+
+fn madeFailure($result Result<String, String>) String {
+    match result {
+        Ok(path): "ok"
+        Err(reason): reason
+    }
+}
+
+test "directories are made and refused as os.MkdirAll does" {
+    const root = scratch("all")
+    expect(failure(MakeAll(root + "/a/b//c/", 448)) == "ok")
+    expect(isDirectory(root + "/a/b/c"))
+    WriteFileMode(root + "/file", bytes.FromText("x"), 384) else reason {
+        panic(reason)
+    }
+    const refused = "mkdir " + root + "/file: not a directory"
+    expect(failure(MakeAll(root + "/file", 448)) == refused)
+    expect(failure(MakeAll(root + "/file/sub", 448)) == refused)
+}
+
+test "temporary directories are made and refused as os.MkdirTemp does" {
+    const root = scratch("temporary")
+    const made = MakeTemporaryDirectory(root, "op-") else reason {
+        panic(reason)
+    }
+    expect(text.StartsWith(made, root + "/op-"))
+    expect(isDirectory(made))
+    const gone = root + "/missing"
+    const lost = "stat " + gone + ": no such file or directory"
+    expect(madeFailure(MakeTemporaryDirectory(gone, "op-")) == lost)
+    const slashed = "mkdirtemp a/b: pattern contains path separator"
+    expect(madeFailure(MakeTemporaryDirectory(root, "a/b")) == slashed)
+}
+
+test "files are written and refused as os.WriteFile does" {
+    const root = scratch("write")
+    const path = root + "/missing/x"
+    const lost = "open " + path + ": no such file or directory"
+    expect(failure(WriteFileMode(path, bytes.FromText(""), 384)) == lost)
+    WriteFileMode(root + "/x", bytes.FromText("first"), 384) else reason {
+        panic(reason)
+    }
+    WriteFileMode(root + "/x", bytes.FromText("2"), 384) else reason {
+        panic(reason)
+    }
+    const read = fs.ReadTextSync(root + "/x", 64) else {
+        panic("read")
+    }
+    expect(read == "2")
+}
+
+test "a replaced file holds the new content and leaves nothing beside it" {
+    const root = scratch("replace")
+    const path = root + "/state"
+    const content = bytes.FromText("one")
+    WriteReplacing(root, ".state-", path, content) else reason {
+        panic(reason)
+    }
+    const again = bytes.FromText("two")
+    WriteReplacing(root, ".state-", path, again) else reason {
+        panic(reason)
+    }
+    const read = fs.ReadTextSync(path, 64) else {
+        panic("read")
+    }
+    expect(read == "two")
+    const names = SortedNames(root)
+    expect(names.Len() == 1 && names.At(0) == "state")
+    const reason = failure(WriteReplacing(root + "/no", "t-", path, again))
+    expect(text.StartsWith(reason, "open " + root + "/no/t-"))
+    expect(text.EndsWith(reason, ": no such file or directory"))
+}
+
+test "names are listed sorted and a missing directory lists nothing" {
+    const root = scratch("names")
+    WriteFileMode(root + "/b", bytes.FromText(""), 384) else reason {
+        panic(reason)
+    }
+    WriteFileMode(root + "/a", bytes.FromText(""), 384) else reason {
+        panic(reason)
+    }
+    const names = SortedNames(root)
+    expect(texts.Join(names, " ") == "a b")
+    expect(SortedNames(root + "/missing").Len() == 0)
+    match ReadNames(root + "/missing") {
+        Some(found): panic("listed")
+        None: {}
+    }
+}
+
+test "the environment is extended and filtered" {
+    const added = EnvironmentWith("GOFILES_TEST=1")
+    expect(text.EndsWith(added, "GOFILES_TEST=1\0"))
+    const without = EnvironmentWithout("PATH HOME")
+    const entries = texts.Split(without, 0)
+    var index = 0
+    while index < entries.Len() {
+        const halves = texts.Cut(entries.At(index), "=")
+        const name = text.Copy(halves.Before)
+        expect(name != "PATH" && name != "HOME")
+        index += 1
+    }
+    expect(text.ByteLen(without) < text.ByteLen(linux.Environment()))
+}

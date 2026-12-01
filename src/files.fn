@@ -1,0 +1,249 @@
+package gofiles
+
+import linux
+import std.bytes
+import std.format
+import std.fs
+import std.text
+import texts
+
+fn randomPart() String {
+    const raw = bytes.Random(4) else {
+        return "0"
+    }
+    var value u64 = 0
+    var index u64 = 0
+    while index < 4 {
+        const part = raw.At(index) else {
+            break
+        }
+        value = (value << 8) | part
+        index += 1
+    }
+    format.U64(value)
+}
+
+fn joined(directory String, name String) String {
+    const size = text.ByteLen(directory)
+    if size > 0 && texts.ByteAt(directory, size - 1) == 47 {
+        return directory + name
+    }
+    directory + "/" + name
+}
+
+fn taken(error linux.Error) bool {
+    match error {
+        Exists: true
+        _: false
+    }
+}
+
+fn missing(error linux.Error) bool {
+    match error {
+        NotFound: true
+        _: false
+    }
+}
+
+// Makes a new directory with mode 0700 inside a parent, named with a
+// prefix and a random number, as Go's os.MkdirTemp does with a pattern
+// without `*`, and returns its path. A failure is worded as Go words it.
+fn MakeTemporaryDirectory(parent String, prefix String) Result<String, String> {
+    if text.Contains(prefix, "/") {
+        return .Err("mkdirtemp " + prefix + ": pattern contains path separator")
+    }
+    const start = joined(parent, prefix)
+    var attempts = 0
+    while true {
+        const name = start + randomPart()
+        const made = linux.MakeDirectory(name, 448)
+        const error = match made {
+            Ok: {
+                return .Ok(name)
+            }
+            Err(found): found
+        }
+        if taken(error) {
+            attempts += 1
+            if attempts < 10000 continue
+            return .Err(
+                "mkdirtemp " + parent + "/" + start + "*: file already exists"
+            )
+        }
+        if missing(error) {
+            match linux.Status(parent) {
+                Ok(found): {}
+                Err(gone): {
+                    if missing(gone) {
+                        return .Err(PathFailure("stat", parent, gone))
+                    }
+                }
+            }
+        }
+        return .Err(PathFailure("mkdir", name, error))
+    }
+    .Err("mkdirtemp " + parent + "/" + start + "*: file already exists")
+}
+
+fn writeAll(
+    descriptor i32,
+    name String,
+    content bytes.Bytes
+) Result<void, String> {
+    const size = content.Len() else {
+        return .Err("write " + name + ": invalid argument")
+    }
+    var done u64 = 0
+    while done < size {
+        const rest = content.Slice(done, size) else {
+            return .Err("write " + name + ": invalid argument")
+        }
+        const written = linux.WriteSome(descriptor, rest) else error {
+            return .Err(PathFailure("write", name, error))
+        }
+        done += written
+    }
+    .Ok
+}
+
+// Writes a file anew with a mode for a new file, as Go's os.WriteFile
+// does.
+fn WriteFileMode(path String, data bytes.Bytes, mode u32) Result<void, String> {
+    const flags = linux.WriteOnlyFlag() | linux.CreateFlag() |
+        linux.TruncateFlag()
+    const descriptor = linux.OpenFile(path, flags, mode) else error {
+        return .Err(PathFailure("open", path, error))
+    }
+    match writeAll(descriptor, path, data) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(reason)
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    .Ok
+}
+
+// Replaces a file the safe way, as Go's os.CreateTemp, Write, Sync,
+// Close and Rename do: a new file in a directory, named with a prefix
+// and a random number, mode 0600, synced, renamed over the path, then
+// the directory synced. The new file is removed when anything fails.
+fn WriteReplacing(
+    directory String,
+    prefix String,
+    path String,
+    content bytes.Bytes
+) Result<void, String> {
+    const start = joined(directory, prefix)
+    var name = start + randomPart()
+    var attempts = 0
+    var descriptor i32 = 0 - 1
+    while descriptor < 0 {
+        match linux.CreateNew(name, 384) {
+            Ok(opened): {
+                descriptor = opened
+            }
+            Err(error): {
+                if !taken(error) return .Err(PathFailure("open", name, error))
+                attempts += 1
+                if attempts >= 10000 {
+                    return .Err(
+                        "createtemp " + start + "*: file already exists"
+                    )
+                }
+                name = start + randomPart()
+            }
+        }
+    }
+    const result = finishReplacing(descriptor, name, path, content)
+    match linux.RemovePath(name) {
+        Ok: {}
+        // The rename already moved it away when everything went well.
+        Err(error): {}
+    }
+    match result {
+        Ok: {}
+        Err(reason): {
+            return .Err(reason)
+        }
+    }
+    match linux.OpenDirectory(directory) {
+        Ok(opened): {
+            match linux.SyncDescriptor(opened) {
+                Ok: {}
+                // A failed sync of the directory is not reported.
+                Err(error): {}
+            }
+            linux.CloseDescriptor(opened)
+        }
+        Err(error): {}
+    }
+    .Ok
+}
+
+fn finishReplacing(
+    descriptor i32,
+    name String,
+    path String,
+    content bytes.Bytes
+) Result<void, String> {
+    match writeAll(descriptor, name, content) {
+        Ok: {}
+        Err(reason): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(reason)
+        }
+    }
+    match linux.SyncDescriptor(descriptor) {
+        Ok: {}
+        Err(error): {
+            linux.CloseDescriptor(descriptor)
+            return .Err(PathFailure("sync", name, error))
+        }
+    }
+    linux.CloseDescriptor(descriptor)
+    match linux.Rename(name, path) {
+        Ok: .Ok
+        Err(error): .Err(
+            "rename " + name + " " + path + ": " +
+            linux.ErrorText(linux.ErrorNumber(error))
+        )
+    }
+}
+
+// Lists the names in a directory sorted, as Go's os.ReadDir does, or
+// nothing when it cannot be read.
+fn ReadNames(directory String) Option<texts.List> {
+    var names = texts.NewList()
+    const opened = fs.OpenDir(directory) else {
+        return .None
+    }
+    var reader = opened
+    while true {
+        const next = reader.Next() else {
+            break
+        }
+        match next {
+            Some(name): names.Append($name)
+            None: {
+                break
+            }
+        }
+    }
+    match reader.Close() {
+        Ok(closed): {}
+        // A listing that would not close was read all the same.
+        Err(problem): {}
+    }
+    .Some(names.Sorted())
+}
+
+// Lists the names in a directory sorted, as Go's os.ReadDir does; an
+// empty list when it cannot be read.
+fn SortedNames(directory String) texts.List {
+    match ReadNames(directory) {
+        Some(names): names
+        None: texts.NewList()
+    }
+}

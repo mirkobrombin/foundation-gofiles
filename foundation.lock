@@ -1,0 +1,8 @@
+format foundation.lock/v1
+root gofiles 0.1.0
+target linux
+package linux 0.1.36 sha256:05e958f7f9e0ed3f7fd9af3b977aa99008ecedb709e36ff7a0efd0cccbaff74d registry foundation
+package texts 0.1.9 sha256:8f044f3feb498baadd5580f290e4e779ba99f6a2cadf881648b786bbd4f8a5c3 registry foundation
+edge gofiles linux
+edge gofiles texts
+edge linux texts

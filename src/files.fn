@@ -85,7 +85,9 @@ fn MakeTemporaryDirectory(parent String, prefix String) Result<String, String> {
     .Err("mkdirtemp " + parent + "/" + start + "*: file already exists")
 }
 
-fn writeAll(
+// Writes all of a content to a descriptor, as Go's (*os.File).Write
+// does, naming the file `name` when it fails.
+fn WriteAll(
     descriptor i32,
     name String,
     content bytes.Bytes
@@ -114,7 +116,7 @@ fn WriteFileMode(path String, data bytes.Bytes, mode u32) Result<void, String> {
     const descriptor = linux.OpenFile(path, flags, mode) else error {
         return .Err(PathFailure("open", path, error))
     }
-    match writeAll(descriptor, path, data) {
+    match WriteAll(descriptor, path, data) {
         Ok: {}
         Err(reason): {
             linux.CloseDescriptor(descriptor)
@@ -188,7 +190,7 @@ fn finishReplacing(
     path String,
     content bytes.Bytes
 ) Result<void, String> {
-    match writeAll(descriptor, name, content) {
+    match WriteAll(descriptor, name, content) {
         Ok: {}
         Err(reason): {
             linux.CloseDescriptor(descriptor)

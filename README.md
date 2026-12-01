@@ -9,6 +9,7 @@ programs they replace.
 | `os.MkdirAll` | `MakeAll` |
 | `os.MkdirTemp(dir, prefix)` | `MakeTemporaryDirectory` |
 | `os.WriteFile` | `WriteFileMode` |
+| `(*os.File).Write` | `WriteAll` |
 | `os.CreateTemp`, `Write`, `Sync`, `Close`, `Rename` | `WriteReplacing` |
 | `os.ReadDir` names | `ReadNames`, `SortedNames` |
 | `append(os.Environ(), entry)` | `EnvironmentWith` |
